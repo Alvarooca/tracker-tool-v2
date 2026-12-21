@@ -607,7 +607,7 @@ function persistHistory(skipCloud = false) {
     const byDate = {};
     const isBackfill = (e) => String(e.id).startsWith("day-");
     sorted.forEach((e) => {
-      const day = String(e.date).slice(0, 10);
+      const day = dateToBrazilYMD(e.date); // día de Brasil: un cierre a las 23:00 cae en UTC al día siguiente
       const existing = byDate[day];
       if (!existing) { byDate[day] = e; return; }
       if (!isBackfill(existing) && isBackfill(e)) return; // real gana sobre backfill
@@ -2002,7 +2002,10 @@ async function fetchLiveDayChange(opts = {}) {
   // (sin un paso intermedio de revisión manual) — sigue pudiéndose ajustar con el lápiz "Editar valores".
   // Tocar el botón a mano NUNCA guarda en el historial: solo el proceso automático (autoSave) lo hace.
   compute();
-  if (autoSave && !h.error) {
+  // Guardado automático: se guarda aunque falte un ticker (queda avisado en la notificación y
+  // cuenta como 0). Solo se omite si el mercado está cerrado o si no hay cambio USD/BRL.
+  h.missingTickers = tickers.filter((t) => !pctByTicker[t]);
+  if (autoSave && !isMarketClosedToday() && fxPct !== null && Object.keys(pctByTicker).length > 0) {
     saveHistoryAction();
   }
 }
@@ -2049,11 +2052,12 @@ function saveHistoryAction() {
   }
   persistHistory();
 
+  const missingNote = h.missingTickers?.length ? ` · Sin datos de: ${h.missingTickers.join(", ")} (cuentan como 0)` : "";
   // Notificación push: avisa en todos los dispositivos que el historial se guardó
   const totalStr = entry.total >= 0 ? `+${fmtBRL(entry.total)}` : fmtBRL(entry.total);
   sendPushNotification(
     "P&L Diario — Historial guardado",
-    `Resultado del día: ${totalStr} (precios ${fmtBRL(entry.priceTotal)}, cambio ${fmtBRL(entry.fxGain)})`,
+    `Resultado del día: ${totalStr} (precios ${fmtBRL(entry.priceTotal)}, cambio ${fmtBRL(entry.fxGain)})${missingNote}`,
     "pnl-autosave"
   );
 
@@ -3502,7 +3506,19 @@ function clearHistoryAction() {
 function removeEntryAction(id) {
   state.history = state.history.filter((h) => h.id !== id);
   persistHistory();
+  // Se borra también en la nube. Si falla, queda pendiente: se reintenta y el pull no lo trae de vuelta.
+  setPendingDeletes([...new Set([...getPendingDeletes(), String(id)])]);
+  flushPendingDeletes();
   render();
+}
+async function flushPendingDeletes() {
+  const left = [];
+  for (const id of getPendingDeletes()) {
+    const r = await sbRequest("DELETE", "history", null, `?id=eq.${encodeURIComponent(id)}&user_id=eq.${SB_USER}`);
+    if (r === null) left.push(id);
+  }
+  setPendingDeletes(left);
+  setTimeout(() => { if (document.getElementById("app")?.innerHTML) renderPreservingFocus(); }, 0);
 }
 
 function downloadBlob(content, filename, mime) {
@@ -4417,7 +4433,10 @@ async function sbRequest(method, table, body = null, query = "") {
 // el pull NO sobrescribe esa tabla local. (history no se rastrea: sus entradas "livianas"
 // no tienen `rows` y reenviarlas borraría el detalle en la nube.)
 const PENDING_KEY = "pnl-pending-sync";
-const TABLE_LABELS = { portfolio: "posiciones", transactions: "transacciones", splits: "desdoblamientos" };
+const TABLE_LABELS = { portfolio: "posiciones", transactions: "transacciones", splits: "desdoblamientos", history: "historial" };
+const DEL_KEY = "pnl-pending-history-deletes";
+function getPendingDeletes() { try { return JSON.parse(localStorage.getItem(DEL_KEY) || "[]"); } catch (_) { return []; } }
+function setPendingDeletes(list) { try { localStorage.setItem(DEL_KEY, JSON.stringify(list)); } catch (_) {} }
 function getPending() { try { return JSON.parse(localStorage.getItem(PENDING_KEY) || "[]"); } catch (_) { return []; } }
 function setPending(list) { try { localStorage.setItem(PENDING_KEY, JSON.stringify(list)); } catch (_) {} }
 function hasPending(table) { return getPending().includes(table); }
@@ -4433,6 +4452,8 @@ function trackSync(table, result) {
 }
 async function retrySync() {
   const pending = getPending();
+  await flushPendingDeletes();
+  if (pending.includes("history")) await sbUpsertHistory(state.history);
   if (pending.includes("portfolio")) await sbUpsertPortfolio(state.portfolio);
   if (pending.includes("transactions")) await sbUpsertTransactions(state.transactions);
   if (pending.includes("splits")) await sbUpsertSplits(state.splits || []);
@@ -4441,8 +4462,9 @@ async function retrySync() {
 function renderSyncBanner() {
   let html = "";
   const pending = getPending();
-  if (pending.length) {
-    html += `<div class="banner banner-warn" style="align-items:center">${icon("alert-triangle", 15)}<div style="flex:1">Hay cambios que no se pudieron subir a la nube (${pending.map((t) => TABLE_LABELS[t] || t).join(", ")}). Hasta que se suban, otro dispositivo podría mostrar datos viejos.</div><button class="btn btn-ghost btn-sm" data-action="retry-sync">Reintentar</button></div>`;
+  const pendingLabels = [...pending.map((t) => TABLE_LABELS[t] || t), ...(getPendingDeletes().length ? ["borrados del historial"] : [])];
+  if (pendingLabels.length) {
+    html += `<div class="banner banner-warn" style="align-items:center">${icon("alert-triangle", 15)}<div style="flex:1">Hay cambios que no se pudieron subir a la nube (${pendingLabels.join(", ")}). Hasta que se suban, otro dispositivo podría mostrar datos viejos.</div><button class="btn btn-ghost btn-sm" data-action="retry-sync">Reintentar</button></div>`;
   }
   if (state.notice) {
     html += `<div class="banner banner-ok" style="align-items:center">${icon("check-circle", 15)}<div style="flex:1">${escapeHtml(state.notice)}</div><button class="icon-btn" data-action="dismiss-notice" title="Cerrar">${icon("x", 14)}</button></div>`;
@@ -4480,9 +4502,9 @@ function reconcilePositionQuantities() {
 
 async function sbUpsertHistory(entries) {
   if (!entries.length) return;
-  // Nunca subir entradas del backfill externo (day-*) — son solo para relleno histórico
-  // y no deben circular entre dispositivos ni pisar entradas reales en Supabase.
-  const filtered = entries.filter((e) => !String(e.id).startsWith("day-"));
+  // Solo se suben entradas con detalle (`rows`) y nunca las del backfill (day-*). Una entrada
+  // "liviana" sin rows reemplazaría el detalle de la nube por vacío en el upsert.
+  const filtered = entries.filter((e) => !String(e.id).startsWith("day-") && Array.isArray(e.rows) && e.rows.length > 0);
   if (!filtered.length) return;
   const rows = filtered.map((e) => ({
     id: e.id, user_id: SB_USER, date: e.date,
@@ -4492,9 +4514,12 @@ async function sbUpsertHistory(entries) {
     total_saldo: e.totalSaldo || (e.rows?.reduce((s, r) => s + (r.saldo || 0), 0) || 0),
   }));
   const CHUNK = 100;
+  let ok = true;
   for (let i = 0; i < rows.length; i += CHUNK) {
-    await sbRequest("POST", "history", rows.slice(i, i + CHUNK), "?on_conflict=id");
+    const r = await sbRequest("POST", "history", rows.slice(i, i + CHUNK), "?on_conflict=id");
+    if (r === null) ok = false;
   }
+  trackSync("history", ok ? [] : null);
 }
 
 async function sbUpsertTransactions(txs) {
@@ -4572,7 +4597,7 @@ async function sbUpsertSplits(splits) {
 async function syncPullFromCloud() {
   try {
     // Si quedó algo sin subir de una sesión anterior, se reintenta ANTES de bajar de la nube.
-    if (getPending().length) await retrySync();
+    if (getPending().length || getPendingDeletes().length) await retrySync();
 
     // Para el historial, solo bajamos los últimos 90 días al abrir la app —
     // suficiente para el funcionamiento diario y los gráficos recientes.
@@ -4594,7 +4619,8 @@ async function syncPullFromCloud() {
 
     // Historial — agregar entradas que faltan localmente
     if (cloudHistory?.length) {
-      const cloudMapped = cloudHistory.map((r) => ({
+      const delIds = new Set(getPendingDeletes().map(String));
+      const cloudMapped = cloudHistory.filter((r) => !delIds.has(String(r.id))).map((r) => ({
         id: r.id, date: r.date, rows: r.rows,
         priceTotal: r.price_total, fxPct: r.fx_pct, fxGain: r.fx_gain, total: r.total,
         totalSaldo: Number(r.total_saldo) || 0,
@@ -4606,15 +4632,9 @@ async function syncPullFromCloud() {
       const byDate = {};
       const isBackfillEntry = (e) => String(e.id).startsWith("day-");
       allEntries.forEach((e) => {
-        const day = String(e.date).slice(0, 10);
-        const existing = byDate[day];
-        if (!existing) { byDate[day] = e; return; }
-        // Si la existente es real y la nueva es backfill → ignorar la nueva
-        if (!isBackfillEntry(existing) && isBackfillEntry(e)) return;
-        // Si la existente es backfill y la nueva es real → usar la nueva
-        if (isBackfillEntry(existing) && !isBackfillEntry(e)) { byDate[day] = e; return; }
-        // Ambas del mismo tipo → más reciente gana
-        if (String(e.date) > String(existing.date)) byDate[day] = e;
+        const day = dateToBrazilYMD(e.date);
+        // Más reciente gana para cada día de Brasil
+        if (!byDate[day] || String(e.date) > String(byDate[day].date)) byDate[day] = e;
       });
       const merged = Object.values(byDate).sort((a, b) => new Date(a.date) - new Date(b.date));
       if (merged.length !== state.history.length || merged.some((m, i) => m.id !== state.history[i]?.id)) {
