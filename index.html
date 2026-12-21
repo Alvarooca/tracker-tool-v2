@@ -3320,7 +3320,9 @@ async function importRealHistory() {
       h.importProgressLabel = chunks.length > 1 ? `Buscando histórico — grupo ${i + 1}/${chunks.length}…` : "Buscando histórico…";
       render();
       try {
-        const url = `https://api.twelvedata.com/time_series?symbol=${chunk.join(",")}&interval=1day&start_date=${h.fromDate}&end_date=${h.toDate}&outputsize=5000&apikey=${encodeURIComponent(twelveKey)}`;
+        // Se pide un día antes y un día después: el día previo sirve de referencia para la variación
+        // del primer día del rango, y el último día entra completo (Twelve Data no lo incluía).
+        const url = `https://api.twelvedata.com/time_series?symbol=${chunk.join(",")}&interval=1day&start_date=${shiftDateDays(h.fromDate, -1)}&end_date=${shiftDateDays(h.toDate, 1)}&outputsize=5000&apikey=${encodeURIComponent(twelveKey)}`;
         const resp = await fetch(url);
         const data = await resp.json();
         if (data && data.status === "error") {
@@ -3434,8 +3436,10 @@ async function importRealHistory() {
     return parseNum(p.quantity) / total;
   };
 
+  // Solo se guardan los días pedidos por el usuario; el día previo al rango se usa únicamente
+  // como referencia para calcular la variación.
   const newEntries = [...allDates]
-    .filter((d) => !existingDates.has(d) && !isNonTradingDay(d))
+    .filter((d) => !existingDates.has(d) && !isNonTradingDay(d) && d >= h.fromDate && d <= h.toDate)
     .sort()
     .map((d) => {
       let totalSaldoForDate = 0;
