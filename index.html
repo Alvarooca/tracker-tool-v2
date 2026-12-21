@@ -3436,10 +3436,11 @@ async function importRealHistory() {
     return parseNum(p.quantity) / total;
   };
 
-  // Solo se guardan los días pedidos por el usuario; el día previo al rango se usa únicamente
-  // como referencia para calcular la variación.
+  // Solo se guardan días pedidos, ya cerrados: el día de hoy (hora de Brasil) tiene una barra USD/BRL
+  // parcial y cotizaciones sin cierre; ese registro lo guarda el cierre automático de las 23:00.
+  // El día previo al rango se usa únicamente como referencia para calcular la variación.
   const newEntries = [...allDates]
-    .filter((d) => !existingDates.has(d) && !isNonTradingDay(d) && d >= h.fromDate && d <= h.toDate)
+    .filter((d) => !existingDates.has(d) && !isNonTradingDay(d) && d >= h.fromDate && d <= h.toDate && d < brazilTodayYMD())
     .sort()
     .map((d) => {
       let totalSaldoForDate = 0;
