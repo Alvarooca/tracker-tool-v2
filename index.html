@@ -1881,9 +1881,26 @@ async function fetchLiveDayChange(opts = {}) {
 
   // Stocks via Finnhub — 60 calls/min on the free plan, so every ticker fetches at once.
   const stocksPromise = (async () => {
-    if (!finnhubKey) { if (tickers.length) errors.push("Sin clave de Finnhub: no se buscó la variación de las acciones."); return; }
+    // ARKB: la fecha de Finnhub no es confiable para este ETF, así que su variación sale de Twelve Data.
+    const TD_LIVE = ["ARKB"];
+    const fhTickers = tickers.filter((sym) => !TD_LIVE.includes(sym));
+    await Promise.all(TD_LIVE.filter((sym) => tickers.includes(sym)).map(async (sym) => {
+      if (!twelveKey) { errors.push(`Sin clave de Twelve Data: no se buscó ${sym}.`); return; }
+      try {
+        const resp = await fetch(`https://api.twelvedata.com/quote?symbol=${encodeURIComponent(sym)}&apikey=${encodeURIComponent(twelveKey)}`);
+        const data = await resp.json();
+        const pct = parseFloat(data?.percent_change);
+        const price = parseFloat(data?.close ?? data?.price);
+        const prevClose = parseFloat(data?.previous_close);
+        if (!Number.isFinite(pct) || !Number.isFinite(price)) { errors.push(`Sin variación para ${sym} (Twelve Data).`); return; }
+        pctByTicker[sym] = { pct, price, prevClose };
+      } catch (err) {
+        errors.push(`No pude buscar ${sym} en Twelve Data (sin conexión).`);
+      }
+    }));
+    if (!finnhubKey) { if (fhTickers.length) errors.push("Sin clave de Finnhub: no se buscó la variación de las acciones."); return; }
     await Promise.all(
-      tickers.map(async (sym) => {
+      fhTickers.map(async (sym) => {
         try {
           const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`;
           const resp = await fetch(url);
