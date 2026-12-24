@@ -1881,8 +1881,7 @@ async function fetchLiveDayChange(opts = {}) {
 
   // Stocks via Finnhub — 60 calls/min on the free plan, so every ticker fetches at once.
   const stocksPromise = (async () => {
-    // ARKB: la fecha de Finnhub no es confiable para este ETF, así que su variación sale de Twelve Data.
-    const TD_LIVE = ["ARKB"];
+        const TD_LIVE = []; // TBIT vuelve a Finnhub: su fecha es confiable
     const fhTickers = tickers.filter((sym) => !TD_LIVE.includes(sym));
     await Promise.all(TD_LIVE.filter((sym) => tickers.includes(sym)).map(async (sym) => {
       if (!twelveKey) { errors.push(`Sin clave de Twelve Data: no se buscó ${sym}.`); return; }
